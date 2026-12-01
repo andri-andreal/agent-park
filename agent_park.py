@@ -266,6 +266,9 @@ def doctor():
             integration = "manual setup: see README"
         print(f"{kind}: {'found at ' + installed if installed else 'not found on PATH'}; {integration}")
     print("Codex hooks must also be approved in /hooks. Restart OpenCode or Pi after setup.")
+    import importlib.util
+    pyside = importlib.util.find_spec("PySide6") is not None
+    print(f"Agent Buddy: {'PySide6 found' if pyside else 'needs PySide6 (pacman -S pyside6 or pip install PySide6)'}")
 
 
 def prompt_setup(input_fn=input, output=print):
@@ -298,13 +301,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("doctor", help="check dependencies and integration configuration")
+    sub.add_parser("buddy", help="floating pixel assistant that announces agent events (see buddy.py --help)",
+                   add_help=False)
     sub.add_parser("onboarding-status", help=argparse.SUPPRESS)
     gui = sub.add_parser("onboarding-setup", help=argparse.SUPPRESS)
     gui.add_argument("agents", nargs="+", choices=sorted((*EVENTS, *LINKS)))
     for action in ("setup", "uninstall"):
         p = sub.add_parser(action, help=f"{action} selected integrations")
         p.add_argument("agents", nargs="+", choices=sorted((*EVENTS, *LINKS)), help="agents to configure")
-    args = parser.parse_args()
+    args, extra = parser.parse_known_args()
+    if args.action == "buddy":
+        import buddy
+        return buddy.main(extra)
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     if args.action == "doctor":
         doctor()
         return 0

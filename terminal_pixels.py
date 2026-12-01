@@ -1,30 +1,42 @@
 """Small hand-drawn sprites: two square pixels per terminal cell.
 
-All adults fit the existing four-row park layout. Dots are transparent;
-F/L/S are fur, highlight and shade, C cream, E eyes and P pink.
+Side-view animals that all fit the existing four-row park layout. Dots are
+transparent; F/L/S are fur, highlight and shade, C cream, E eyes and P pink;
+M is a dark mane or tail, K a dark stripe and H ivory (tusk, horn).
+The species keys are kept (kucing is the lion, anjing the gorilla,
+kelinci the tiger, bebek the elephant, tikus the rhino) because the 3D park
+and the agent table refer to them.
 """
 
 SPRITES = {
-    'kucing': (
-        '..L...L.....', '..FF.FF.....', '.LFFFFFS....', '.FEFCEFSL...',
-        '.LCPCCFS..LF', '..SFFFFFSLFF', '...FCSFFFSF.', '...LC..LC...',
+    'kucing': (  # lion
+        '...MMMM.......', '..MMMMMFFFF...', '.MMEFMMFFFFFFM', '.MPPFMMFFFFFFM',
+        '.MCCFMMFFFFFFS', '..MMMMMFFFFFS.', '...FL..FL.FL..', '...CL..CL.CL..',
     ),
-    'anjing': (
-        '..SS........', '.SFFS.......', 'LFFFFFS.....', 'FECFFFS.....',
-        'ECCFFFFFSLF.', '.CCFFFFFSSF.', '...FCSFFFS..', '...LC..LC...',
+    'anjing': (  # gorilla
+        '...SSSS.......', '..SFFFFSSS....', '..FEFFFFFFSS..', '..FCCFFFFFFFS.',
+        '...CCFFFFFFFFS', 'SSFFFFFFFFFFFS', 'SFFSFFFFFFSFS.', 'SFS.SSS..SSS..',
     ),
-    'kelinci': (
-        '..LP.LP....', '..FP.FP....', '.LFFFFFS...', '.FEFCEFS...',
-        '.LCPCCFS...', '..SFFFFFSL.', '...FCSFFFC.', '...LC..LC..',
+    'kelinci': (  # tiger
+        '.FF...........', 'FFFFFFKFFKFF..', 'FEFFKFFKFFKFFM', 'FCCFKFFKFFKFFM',
+        'PCCCFCCCCCFFFM', '.CCFFFFFFFFFF.', '..FK..FK.CF.FK', '..CC..CC.CC.CC',
     ),
-    'bebek': (
-        '..LL....', '.LFFS...', '.FEFS...', 'PPFFS...',
-        '.LFFFFFL', '.FCLFFFS', '..SFFFS.', '..P..P..',
+    'bebek': (  # elephant
+        '..SSSSSS......', '.SFFFFFFFFF...', 'SFSSFFFFFFFFS.', 'SEFSFFFFFFFFSM',
+        'SFFFFFFFFFFFS.', 'SFHHFFFFFFFFS.', 'SF..SFS..SFS..', 'SS..SSS..SSS..',
     ),
-    'tikus': (
-        '.LL..LL.....', '.LPFFPL.....', '.LFFFFS.....', 'PEFCFFS.....',
-        '.LCCFFFFS...', '..SFFFFFFSPP', '...FCSFFFS.P', '...LC..LC.PP',
+    'tikus': (  # rhino
+        '.H............', '.HHSFFFFFF....', '.SFFFFFFFFFFS.', 'FEFFFFFFFFFFFM',
+        'FFFFSSFFFFFFS.', '.FFFSSSSFFFFS.', '..SF..SF.SF.SF', '..SS..SS.SS.SS',
     ),
+}
+# Subagents are small versions of their parent: six pixels tall, seven wide.
+BABIES = {
+    'kucing': ('.MMM...', 'MEFFFF.', 'MPFFFFM', '.MFFFF.', '.FL.FL.', '.CL.CL.'),
+    'anjing': ('.SSS...', 'FEFFFS.', 'FCCFFFS', '.CFFFFS', 'SFSFFS.', 'SS.SS..'),
+    'kelinci': ('FF.....', 'FEFKFF.', 'PCFKFFM', '.CFFFF.', '.FK.FK.', '.CC.CC.'),
+    'bebek': ('.SSSS..', 'SEFFFFS', 'SFFFFFS', 'SFHFFFM', 'SF.SFS.', 'SS.SS..'),
+    'tikus': ('H......', 'HSFFF..', 'FEFFFFS', 'FFSSFFM', '.SF.SF.', '.SS.SS.'),
 }
 
 # Scenery shares a restrained palette so the moving animals stay readable.
@@ -65,12 +77,7 @@ SCENERY = {
 def pixels(species, state='walk', tick=0, right=False):
     """Return a rectangular pixel grid, facing left unless requested."""
     baby = species.startswith('anak ')
-    rows = SPRITES[species.removeprefix('anak ')]
-    if baby:
-        # Retain ears and eyes, with a shorter body and smaller silhouette.
-        rows = tuple(row[:7] for row in rows[:5]) + ('..LCL..',)
-        if species == 'anak bebek':
-            rows = ('.LL..', 'LEFS.', 'PPFS.', '.LFFL', '.FCFS', '..PP.')
+    rows = (BABIES if baby else SPRITES)[species.removeprefix('anak ')]
     grid = [list(row) for row in rows]
     for y, row in enumerate(grid):
         for x, color in enumerate(row):
@@ -103,7 +110,7 @@ def make_styles(curses, first_pair, background, shades, species_by_kind=None, sc
         # Darken in the xterm color cube; the warm cream adds readable contrast.
         shadow = max(16, fur - 36) if 16 <= fur <= 231 else 240
         palette = {'.': background, 'F': fur, 'L': 230, 'S': shadow,
-                   'C': 223, 'E': 234, 'P': 211}
+                   'C': 223, 'E': 234, 'P': 211, 'M': 94, 'K': 235, 'H': 255}
         palettes[kind] = palette
         species_names = ((species_by_kind or {}).get(kind),) if kind in (species_by_kind or {}) else (
             (kind,) if kind in SPRITES else tuple(SPRITES))

@@ -135,3 +135,37 @@ class ActivityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class QuestionCaptureTests(unittest.TestCase):
+    def test_question_tool_waits_and_keeps_the_question(self):
+        event = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "cwd": "/x/proj",
+                 "tool_input": {"questions": [{"question": "Which **DB**?",
+                                               "options": [{"label": "Postgres"}, {"label": "SQLite"}]}]}}
+        self.assertEqual(agent_hook.state_for(event), "wait")
+        context = agent_hook.activity_context(event, "wait", {}, 1.0)
+        self.assertEqual(context["question"], "Which DB? (Postgres / SQLite)")
+        self.assertEqual(context["activity"], "Asking you")
+        # A reminder ping keeps it; your next prompt clears it.
+        ping = agent_hook.activity_context({"hook_event_name": "Notification"}, "idle", context, 2.0)
+        self.assertEqual(ping["question"], context["question"])
+        prompt = agent_hook.activity_context({"hook_event_name": "UserPromptSubmit"}, "work", context, 3.0)
+        self.assertNotIn("question", prompt)
+
+    def test_a_reply_ending_on_a_question_is_kept_at_stop(self):
+        stop = {"hook_event_name": "Stop", "last_assistant_message": "Fixed.\n\nMau saya commit sekalian?"}
+        self.assertEqual(agent_hook.activity_context(stop, "idle", {}, 1.0)["question"], "Mau saya commit sekalian?")
+        plain = {"hook_event_name": "Stop", "last_assistant_message": "Is it ok? Fixed it.\n\nAll green."}
+        self.assertNotIn("question", agent_hook.activity_context(plain, "idle", {}, 1.0))
+
+    def test_reply_is_read_from_the_transcript_when_the_event_lacks_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "t.jsonl"
+            path.write_text("\n".join(json.dumps(line) for line in [
+                {"type": "user", "message": {"content": "hi"}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Lanjut deploy?"}]}},
+            ]))
+            self.assertEqual(agent_hook.last_reply({"transcript_path": str(path)}), "Lanjut deploy?")
+            with path.open("a") as file:
+                file.write("\n" + json.dumps({"type": "user", "message": {"content": "ya"}}))
+            self.assertEqual(agent_hook.last_reply({"transcript_path": str(path)}), "")

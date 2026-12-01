@@ -73,11 +73,13 @@ class PixelTests(unittest.TestCase):
         curses.color_pair.side_effect = lambda index: index
         shades = {species: 208 for species in pixels.SPRITES}
         shades.update({kind: value[2] for kind, value in AGENTS.items()})
-        styles = pixels.make_styles(curses, 24, -1, shades)
+        styles = pixels.make_styles(curses, 24, -1, shades,
+                                    {kind: value[1] for kind, value in AGENTS.items()})
         self.assertIsNotNone(styles)
         draw = Mock()
         for kind in shades:
-            for species in ART:
+            own = AGENTS[kind][1] if kind in AGENTS else kind
+            for species in (own, 'anak ' + own):
                 for state in ('sleep', 'walk', 'work', 'wait'):
                     for tick in (0, 1, 11):
                         pixels.render(draw, None, 0, 0, species, state, tick,

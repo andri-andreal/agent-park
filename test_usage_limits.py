@@ -68,9 +68,9 @@ class UsageTests(unittest.TestCase):
         usage[1]['windows'][0]['pct'] = 75
         usage[2]['stale'] = True
         styles = self.pixel_styles()
-        screen = Screen(34, 150)
+        screen = Screen(90, 150)  # the panel stays above the park, so it needs a tall sky
         with patch('screensaver.time.time', return_value=NOW):
-            render_limits(screen, World(150, 34), styles, True, usage, 22)
+            render_limits(screen, World(150, 90), styles, True, usage, 22)
         text = '\n'.join(''.join(row) for row in screen.rows)
         for part in ('LIMITS / used', 'CLAUDE', 'CODEX', 'MINIMAX', 'KIMI',
                      '96%', '75%', '4% left', '1h05m', 'RESET', 'old ', 'LOW', 'WATCH', 'OK', '▀'):
@@ -81,7 +81,7 @@ class UsageTests(unittest.TestCase):
         usage = [{'provider': 'claude', 'label': 'claude', 'stale': False, 'updated_at': NOW,
                   'windows': [{'name': 'a-window-name-that-is-long', 'pct': None, 'resets_at': None},
                               {'name': 'nan', 'pct': float('nan'), 'resets_at': float('nan')}]}]
-        for width, height, system in ((80, 24, False), (150, 20, True), (40, 12, False)):
+        for width, height, system in ((80, 66, False), (150, 66, True), (40, 12, False)):
             screen = Screen(height, width)
             with patch('screensaver.time.time', return_value=NOW):
                 render_limits(screen, World(width, height), styles, system, usage, 22)
@@ -96,10 +96,10 @@ class UsageTests(unittest.TestCase):
         usage = UsageMonitor(self.path, clock=lambda: NOW).poll() * 3
         styles = self.pixel_styles()
         for raid in (False, True):
-            world = World(150, 22)
+            world = World(150, 40)
             if raid:
                 world.start_raid(monster='firefox')
-            screen = Screen(22, 150)
+            screen = Screen(40, 150)
             with patch('screensaver.time.time', return_value=NOW):
                 render_limits(screen, world, styles, False, usage, 22)
             text = '\n'.join(''.join(row) for row in screen.rows)
@@ -233,7 +233,7 @@ class UsageTests(unittest.TestCase):
         limits = next(line for line in lines if "+- limits" in line).index("+- limits")
         box = next(line for line in lines if "+- system" in line).index("+- system")
         self.assertLessEqual(limits + LIMITS_WIDTH, box - SPEECH_ROOM)  # the cat and its speech stay clear
-        self.assertTrue(any("( o.o )" in line for line in lines))  # the watch cat is still there
+        self.assertTrue(any("@(o.o)@" in line for line in lines))  # the watch cat is still there
         self.assertTrue(any("chill~" in line for line in lines))
         self.assertGreater(limits, 23)  # and the park stats keep the top-left
         self.assertFalse(any("+- limits" in line for line in shown(100)))  # no room: it steps aside

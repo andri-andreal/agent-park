@@ -21,7 +21,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from agent_hook import AGENT_PROCESSES, HELPER_ARGS, STATE_DIR, agent_of, short_label
+from agent_hook import AGENT_PROCESSES, HELPER_ARGS, STATE_DIR, agent_of, question_text, short_label
 from platform_support import python_command, source_for
 from usage_limits import UsageMonitor, mood_face, until
 import terminal_pixels
@@ -30,49 +30,49 @@ from terminal_sessions import terminal_for_pid, focus_terminal
 
 # Artwork faces left; each animal is mirrored when walking right.
 SPRITES = {
-    "kucing": (
-        (r" /\_/\ ", "( o.o )____", " > ^ <    )~", "  / /--/ /"),
-        (r" /\_/\ ", "( o.o )____", " > ^ <    )~", "  \\ \\--\\ \\"),
+    "kucing": (  # lion
+        (r"  ,@@@,", r" @(o.o)@_____", r"  @@~@@     )~", r"   /| |/ /| |/"),
+        (r"  ,@@@,", r" @(o.o)@_____", r"  @@~@@     )~", "   /| |\\ \\| |\\"),
     ),
-    "anjing": (
-        (" /\\__", "(o   /____", " /_ /     )~", "   / /--/ /"),
-        (" /\\__", "(o   /____", " /_ /     )~", "   \\ \\--\\ \\"),
+    "anjing": (  # gorilla
+        ("   ,###,", "  (o o)####", " _/ w  ####\\_", "(__/ \\__/ \\__)"),
+        ("   ,###,", "  (o o)####", " _/ w  ####\\_", " (_/ \\_/ \\__)"),
     ),
-    "kelinci": (
-        (" (\\(\\", " (o.o)___", " / >     )o", "  / /--/ /"),
-        (" (\\(\\", " (o.o)___", " / >     )o", "  (_/  (_/"),
+    "kelinci": (  # tiger
+        (" /\\", "(o.o)|||||__", " > ^ |||||   )~", "  /| |/ /| |/"),
+        (" /\\", "(o.o)|||||__", " > ^ |||||   )~", "  /| |\\ \\| |\\"),
     ),
-    "bebek": (
-        ("  __", "<(o )___", " ( ._> /", "  /___/"),
-        ("  __", "<(o )___", " ( ._> /", "   /_/"),
+    "bebek": (  # elephant
+        ("  .-\"\"\"\"-.", " (o  ____  )_", " |  /    \\    )~", "  \\_/ /|/|\\_/"),
+        ("  .-\"\"\"\"-.", " (o  ____  )_", " |  /    \\    )~", "  \\_/ \\|\\|/_/"),
     ),
-    "tikus": (
-        ("  ()_()", " <'  . )__", "  (______ )~~", "   / / / /"),
-        ("  ()_()", " <'  . )__", "  (______ )~~", "   \\ \\ \\ \\"),
+    "tikus": (  # rhino
+        (" /\\", "/o  \\=======_", "|  ___      )~", " \\_/ \\_/ \\_/"),
+        (" /\\", "/o  \\=======_", "|  ___      )~", " \\_/ \\_/ \\_/"),
     ),
 }
 # Subagents show up as babies of their parent's species; they are never
 # picked for random spawns.
 ART = {**SPRITES,
     "anak kucing": (
-        (r" /\_/\ ", "( o.o )", ' (")(")'),
-        (r" /\_/\ ", "( o.o )", '(")(") '),
+        (" ,@@,", "(o.o)@~", "  /||\\"),
+        (" ,@@,", "(o.o)@~", "  /||/"),
     ),
     "anak anjing": (
-        (r" /\_", "(o  /)~", ' (")(")'),
-        (r" /\_", "(o  /)~", '(")(") '),
+        ("  ,##,", " (o o)#", "  /_/_\\"),
+        ("  ,##,", " (o o)#", "  \\_\\_/"),
     ),
     "anak kelinci": (
-        (" (\\(\\", " (o.o)", ' (")(")'),
-        (" (\\(\\", " (o.o)", '(")(") '),
+        (" /\\", "(o.o)||~", " /|  |\\"),
+        (" /\\", "(o.o)||~", " /|  |/"),
     ),
     "anak bebek": (
-        ("  _", "<(o)_", " (__/"),
-        ("  _", "<(o)_", "  (_/"),
+        (" .--. ", "(o  )_~", " |/||\\|"),
+        (" .--. ", "(o  )_~", " |\\||/|"),
     ),
     "anak tikus": (
-        (" ()_()", "<'. )~", ' (")(")'),
-        (" ()_()", "<'. )~", '(")(") '),
+        (" /\\", "/o  \\=_", " |/||\\|"),
+        (" /\\", "/o  \\=_", " |\\||/|"),
     ),
 }
 MIRROR = str.maketrans("/\\()<>[]", "\\/)(><][")
@@ -281,6 +281,9 @@ class AgentMonitor:
             return
         clean = {field: short_label(context.get(field), 64)
                  for field in ('project', 'activity', 'last_action')}
+        question = question_text(context.get('question'))
+        if question:
+            clean['question'] = question
         updated = context.get('updated_at')
         clean['updated_at'] = updated if isinstance(updated, (int, float)) and math.isfinite(updated) else None
         if any(clean[field] for field in ('project', 'activity', 'last_action')):
@@ -1774,7 +1777,7 @@ def render_pixel_limits(screen, world, styles, system_shown, usage, left_used):
                          (f' {round(pct):3d}%' if pct is not None else '  --%', level | curses.A_BOLD),
                          ('  ' + reset[:7], curses.A_DIM)])
         groups.append((limit, rows))
-    space = height - top - 4
+    space = min(height - top - 4, world.ground_top - top - 3)  # stay above the park
     if world.raid and right > width - 26:
         monster_top = world.ground_top + max(0, height - 6 - world.ground_top) // 2 - 1
         space = min(space, monster_top - top - 2)

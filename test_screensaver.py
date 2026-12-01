@@ -293,12 +293,12 @@ class AgentTests(unittest.TestCase):
         cats = {a.agent: a for a in world.animals if a.agent}
         self.assertEqual(len(world.animals), wild + 3)
         self.assertEqual({a.name for a in cats.values()}, {"Claude", "Claude 2", "Codex"})
+        before = (cats[7].x, cats[7].y)
         for _ in range(100):
             world.update(0.05, 8)
-        # Busy cats dash around the office; idle ones play in the park.
+        # Busy cats dash to their desks; idle ones play in the park.
         office = world.office
         self.assertIsNotNone(office)
-        before = (cats[7].x, cats[7].y)
         for _ in range(20):
             world.update(0.05, 8)
             self.assertEqual(cats[7].state, "work")

@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Park Office</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #12161c; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+  #tip { position: fixed; pointer-events: none; display: none; max-width: 300px; padding: 6px 8px;
+         background: #1c2430; color: #e8eef5; border: 2px solid #5b7894; font: 12px/1.35 monospace; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="tip"></div>
+<script>
+"use strict";
+// A small office campus drawn at 640x360 and scaled by whole numbers. Agents work
+// at desks and, when idle, walk to the pantry, lounge, game room or meeting room.
+const W = 640, H = 360;
+const mk = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; return c; };
+const sceneCanvas = mk(), bgCanvas = mk();
+const scene = sceneCanvas.getContext("2d"), bgctx = bgCanvas.getContext("2d");
+let g = scene;
+const view = document.getElementById("view"), out = view.getContext("2d"), tip = document.getElementById("tip");
+let scale = 2;
+function fit() {
+  scale = Math.max(1, Math.floor(Math.min(innerWidth / W, innerHeight / H)));
+  view.width = W * scale; view.height = H * scale; out.imageSmoothingEnabled = false;
+}
+addEventListener("resize", fit); fit();
+
+const R = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h))); };
+const mix = (hex, amount) => {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => Math.max(0, Math.min(255, Math.round(amount > 0 ? v + (255 - v) * amount : v * (1 + amount))));
+  return "#" + [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => f(v).toString(16).padStart(2, "0")).join("");
+};
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const INK = "#1d1722", SKIN = "#f4cfa6", SKIN_L = "#fde3c4", SKIN_D = "#d9a273";
+
+// ---- floor plan -----------------------------------------------------------
+const HALL = { y0: 172, y1: 192, walk: 184 };
+const ROOMS = {
+  work:    { x0: 0,   x1: 392, y0: 0,   y1: 172, wall: "#41587a", name: "WORK" },
+  control: { x0: 396, x1: 640, y0: 0,   y1: 172, wall: "#3b4060", name: "CONTROL" },
+  pantry:  { x0: 0,   x1: 206, y0: 192, y1: 360, wall: "#4f7a68", name: "PANTRY" },
+  lounge:  { x0: 210, x1: 446, y0: 192, y1: 360, wall: "#6a4a70", name: "LOUNGE" },
+  games:   { x0: 450, x1: 640, y0: 192, y1: 360, wall: "#3b5f78", name: "GAMES" },
+};
+const WALL_H = 42;
+// Every room connects to the hallway through one shared drawing/routing anchor.
+const DOORS = {
+  work: { x: 189, y: 170, inside: 160 },
+  control: { x: 430, y: 170, inside: 160 },
+  pantry: { x: 122, y: 192, inside: 264 },
+  lounge: { x: 386, y: 192, inside: 280 },
+  games: { x: 500, y: 192, inside: 272 },
+};
+const roomOf = (x, y) => y < HALL.y0 ? (x < 394 ? "work" : "control") : y < HALL.y1 ? "hall"
+  : x < 208 ? "pantry" : x < 448 ? "lounge" : "games";
+const AISLES = [95, 189, 283, 377];
+const DESKS = [];
+for (let row = 0; row < 2; row++) for (let col = 0; col < 4; col++) DESKS.push({ x: 12 + col * 94, y: 54 + row * 58 });
+
+// Places an agent can stand or sit. Idle agents pick a free one of a random kind.
+const SPOTS = [];
+DESKS.forEach((d, i) => SPOTS.push({ id: "desk" + i, kind: "desk", room: "work", x: d.x + 14, y: d.y + 26, pose: "sit", face: 0, desk: i }));
+[[40, 258], [66, 258]].forEach(([x, y], i) => SPOTS.push({ id: "coffee" + i, kind: "coffee", room: "pantry", x, y, pose: "coffee", face: 0 }));
+[[56, 306], [100, 306]].forEach(([x, y], i) => SPOTS.push({ id: "snack" + i, kind: "snack", room: "pantry", x, y, pose: "coffee", face: i ? -1 : 1 }));
+[272, 298, 324, 350].forEach((x, i) => { SPOTS.push({ id: "sofa" + i, kind: "sofa", room: "lounge", x, y: 266, pose: "rest", face: 0 }); SPOTS.push({ id: "nap" + i, kind: "nap", room: "lounge", x, y: 266, pose: "sleep", face: 0, shares: "sofa" + i }); });
+[[488, 304, 1], [602, 304, -1]].forEach(([x, y, f], i) => SPOTS.push({ id: "game" + i, kind: "game", room: "games", x, y, pose: "play", face: f }));
+[[478, 104], [538, 104]].forEach(([x, y], i) => SPOTS.push({ id: "meetb" + i, kind: "meet", room: "control", x, y: y + 18, pose: "rest", face: 0 }));
+[[478, 150], [538, 150]].forEach(([x, y], i) => SPOTS.push({ id: "meetf" + i, kind: "meet", room: "control", x, y: y + 8, pose: "rest", face: 0 }));
+const TABLE = { x: 456, y: 112, w: 110 };  // meeting table top
+const SOFA = { x: 258, y: 236, w: 124 };
+const KINDS = ["coffee", "coffee", "snack", "sofa", "sofa", "nap", "game", "game", "meet", "meet"];
+
+// ---- static background -----------------------------------------------------
+function panel(x, y, w, h, fill) { R(x - 2, y - 2, w + 4, h + 4, "#5a3d27"); R(x - 1, y - 1, w + 2, h + 2, "#8a6340"); R(x, y, w, h, fill); }
+function roomShell(r, floor) {
+  const { x0, x1, y0, y1, wall } = r, w = x1 - x0;
+  R(x0, y0, w, WALL_H, wall); for (let x = x0; x < x1; x += 24) R(x, y0, 1, WALL_H - 8, mix(wall, -0.1));
+  R(x0, y0 + WALL_H - 9, w, 3, "#e3dccb"); R(x0, y0 + WALL_H - 6, w, 6, mix(wall, -0.25)); R(x0, y0 + WALL_H - 1, w, 1, "#b8b19f");
+  floor(x0, y0 + WALL_H, w, y1 - y0 - WALL_H);
+  const gr = bgctx.createLinearGradient(0, y0 + WALL_H, 0, y0 + WALL_H + 14); gr.addColorStop(0, "rgba(0,0,0,.3)"); gr.addColorStop(1, "rgba(0,0,0,0)");
+  bgctx.fillStyle = gr; bgctx.fillRect(x0, y0 + WALL_H, w, 14);
+}
+const woodFloor = (x, y, w, h) => { for (let yy = y, row = 0; yy < y + h; yy += 11, row++) for (let xx = x - ((row * 37) % 60); xx < x + w; xx += 60) { const cx = Math.max(xx, x), cw = Math.min(xx + 60, x + w) - cx; if (cw > 0) { R(cx, yy, cw, Math.min(11, y + h - yy), mix("#b48a5e", (rnd() - 0.5) * 0.12)); R(cx, yy, cw, 1, "#8f6a45"); } } };
+const carpetFloor = (x, y, w, h) => { R(x, y, w, h, "#4a5470"); for (let yy = y; yy < y + h; yy += 4) for (let xx = x + ((yy / 4) % 2) * 2; xx < x + w; xx += 4) R(xx, yy, 1, 1, "#566184"); };
+const tileFloor = (x, y, w, h) => { for (let yy = y; yy < y + h; yy += 12) for (let xx = x; xx < x + w; xx += 12) R(xx, yy, 12, 12, ((xx - x + yy - y) / 12) % 2 ? "#e6e1d2" : "#cbc5b3"); };
+const gameFloor = (x, y, w, h) => { R(x, y, w, h, "#2c5662"); for (let yy = y; yy < y + h; yy += 16) R(x, yy, w, 1, "#356674"); for (let xx = x; xx < x + w; xx += 16) R(xx, y, 1, h, "#356674"); };
+const hallFloor = (x, y, w, h) => { R(x, y, w, h, "#9aa3ad"); for (let xx = x; xx < x + w; xx += 20) R(xx, y, 1, h, "#848d98"); R(x, y + 9, w, 2, "#b6bec7"); };
+
+function drawBackground() {
+  g = bgctx;
+  roomShell(ROOMS.work, woodFloor); roomShell(ROOMS.control, carpetFloor); roomShell(ROOMS.pantry, tileFloor); roomShell(ROOMS.lounge, woodFloor); roomShell(ROOMS.games, gameFloor);
+  hallFloor(0, HALL.y0, W, HALL.y1 - HALL.y0);
+  R(0, HALL.y0, W, 2, "#6d7682"); R(0, HALL.y1 - 2, W, 2, "#6d7682");
+  // dividers
+  for (const x of [392, 206, 446]) { const top = x === 392 ? 0 : 192; R(x, top, 4, x === 392 ? 172 : 168, "#d8d2c0"); R(x + 3, top, 1, x === 392 ? 172 : 168, "#8f8979"); }
+  // Hall-facing partitions with open doorways; the lower rooms have tall back walls.
+  for (const [name, d] of Object.entries(DOORS)) {
+    const r = ROOMS[name], lower = r.y0 === HALL.y1;
+    const y = lower ? r.y0 : d.y - 7, h = lower ? WALL_H : 9;
+    R(r.x0, y, d.x - 14 - r.x0, h, r.wall);
+    R(d.x + 14, y, r.x1 - d.x - 14, h, r.wall);
+    R(d.x - 14, y, 28, h, "#302b2a");
+    R(d.x - 11, y + 3, 22, h - 3, lower ? "#9aa3ad" : "#b48a5e");
+    R(d.x - 15, y, 3, h, "#e3dccb"); R(d.x + 12, y, 3, h, "#e3dccb");
+    R(d.x - 15, y, 30, 3, "#f0e7d2");
+    // Door leaf swung inward, leaving the central passage clear.
+    R(d.x + 8, y + 4, 3, h - 4, "#98613c");
+    R(d.x + 8, y + h - 5, 2, 2, "#ffdc80");
+    R(d.x - 11, y + h - 2, 22, 2, "#d3bc87");
+  }
+  // WORK room: windows, posters, wall clock, plant
+  for (const wx of [14, 78]) { R(wx - 2, 6, 52, 30, "#ece6d6"); R(wx, 8, 22, 26, "#7ec8ee"); R(wx + 26, 8, 22, 26, "#7ec8ee"); R(wx - 4, 34, 56, 3, "#d8d1bd"); }
+  panel(176, 8, 20, 24, "#e9d9a6"); R(180, 12, 12, 7, "#c0463c"); R(180, 21, 12, 7, "#2f7a8a");
+  panel(206, 8, 20, 24, "#222833"); R(210, 12, 12, 8, "#47e06c"); R(210, 22, 12, 2, "#8cf0a8");
+  // plants in the work room
+  const plant = (px, py, big) => { R(px, py + (big ? 14 : 8), big ? 14 : 9, big ? 11 : 7, "#8c5233"); R(px - 1, py + (big ? 14 : 8), (big ? 14 : 9) + 2, 2, "#a8683f"); for (const [lx, ly, lw, lh] of big ? [[4, -6, 5, 18], [-3, 0, 6, 13], [9, -1, 6, 14]] : [[2, 0, 4, 9], [-2, 3, 4, 6], [6, 2, 4, 7]]) { R(px + lx, py + ly, lw, lh, "#2f8a4a"); R(px + lx + 1, py + ly + 1, 1, lh - 3, "#47b36a"); } };
+  plant(372, 146, true);
+  // CONTROL room: bookshelf, plant, carpet under the meeting table
+  R(404, 8, 0, 0, "#000");
+  R(462, 92, 128, 70, "#3e4764"); R(466, 96, 120, 62, "#464f70");
+  // PANTRY: counter, shelf, fridge, vending
+  R(8, 205, 96, 5, "#d8d2c0"); for (let k = 0; k < 4; k++) { R(14 + k * 20, 195, 8, 8, ["#c0463c", "#3b78a8", "#e0a31f", "#fff"][k]); }
+  R(8, 228, 96, 4, "#8d5b33"); R(8, 232, 96, 22, "#7a4a2a"); R(8, 232, 96, 2, "#b98150"); for (let k = 0; k < 3; k++) { R(12 + k * 32, 237, 26, 14, "#6a3e22"); R(22 + k * 32, 243, 6, 2, "#d8c07a"); }
+  R(144, 198, 28, 56, "#dfe4ea"); R(144, 198, 28, 2, "#fff"); R(146, 224, 24, 2, "#9aa3ad"); R(166, 208, 2, 10, "#9aa3ad"); R(166, 232, 2, 14, "#9aa3ad");
+  R(178, 198, 24, 58, "#2d6aa0"); R(180, 202, 20, 26, "#14283a"); for (let k = 0; k < 3; k++) for (let j = 0; j < 3; j++) R(182 + j * 6, 204 + k * 7, 4, 5, ["#e0a31f", "#c0463c", "#47e06c"][(k + j) % 3]); R(182, 238, 16, 6, "#0b1520");
+  // PANTRY tables
+  R(44, 286, 70, 6, "#a8703f"); R(44, 286, 70, 2, "#c88a52"); R(76, 292, 6, 24, "#6b4527"); R(62, 314, 34, 3, "#6b4527");
+  plant(188, 322, false);
+  // LOUNGE: rug, bookshelf, sofa back, TV wall
+  R(226, 280, 200, 70, "#5b2f4a"); R(229, 283, 194, 64, "#7a416a"); R(234, 288, 184, 54, "#6b3a5c"); for (let k = 0; k < 4; k++) R(236, 292 + k * 12, 180, 1, "#8b5279");
+  R(216, 200, 28, 52, "#6b4527"); R(218, 202, 24, 48, "#4a2f19"); for (let s = 0; s < 3; s++) { R(218, 202 + s * 16 + 14, 24, 2, "#8a5d36"); let bx = 219; while (bx < 238) { const bw = 2 + Math.floor(rnd() * 3), bh = 8 + Math.floor(rnd() * 5); R(bx, 202 + s * 16 + 14 - bh, bw, bh, ["#c0463c", "#3b78a8", "#e0a31f", "#4e9a5a", "#d8d2c2"][Math.floor(rnd() * 5)]); bx += bw + 1; } }
+  R(SOFA.x - 4, SOFA.y + 8, 8, 32, "#3d2f55"); R(SOFA.x + SOFA.w - 4, SOFA.y + 8, 8, 32, "#3d2f55");
+  R(SOFA.x, SOFA.y, SOFA.w, 16, "#6b5890"); R(SOFA.x, SOFA.y, SOFA.w, 2, "#8a77b0");
+  R(300, 296, 56, 18, "#7a4a2a"); R(300, 296, 56, 3, "#a8703f"); R(304, 314, 3, 8, "#4f2f1a"); R(349, 314, 3, 8, "#4f2f1a"); R(312, 291, 8, 5, "#e8e4d4"); R(334, 292, 12, 4, "#c0463c");
+  R(396, 224, 12, 16, "#8c5233"); R(394, 206, 16, 20, "#2f8a4a"); R(398, 200, 8, 12, "#47b36a");
+  R(412, 316, 20, 20, "#c46a3c"); R(414, 314, 16, 6, "#d98a5c");
+  // GAMES: dartboard, arcade, bean bag, ping-pong table
+  R(540, 204, 22, 22, "#2a2a2a"); R(542, 206, 18, 18, "#e8e4d4"); R(546, 210, 10, 10, "#c0463c"); R(549, 213, 4, 4, "#47e06c");
+  R(458, 198, 26, 56, "#7a2a2a"); R(460, 200, 22, 14, "#23202c"); R(462, 202, 18, 10, "#2f3a5c"); R(460, 240, 22, 12, "#4a1a1a"); R(466, 220, 4, 4, "#e0a31f"); R(474, 220, 4, 4, "#47e06c");
+  R(598, 316, 28, 22, "#3b78a8"); R(600, 312, 24, 8, "#5a9ad0"); R(604, 330, 16, 3, "#2a5a88");
+  R(510, 300, 72, 6, "#2f7a4a"); R(510, 300, 72, 2, "#47a368"); R(544, 300, 2, 6, "#fff"); R(514, 306, 4, 20, "#33363d"); R(574, 306, 4, 20, "#33363d");
+  plant(608, 214, true);
+  g = scene;
+}
+
+// ---- chibi characters --------------------------------------------------------
+const K = 0.56;  // chibi scale relative to the original 22x44 design
+const COSTUME = { kucing: "lion", anjing: "gorilla", kelinci: "tiger", bebek: "elephant", tikus: "rhino" };
+const HAIR = { lion: "#c98a3c", gorilla: "#2b2e36", tiger: "#e8892a", elephant: "#8b9aa8", rhino: "#7b8190" };
+const IRIS = { lion: "#7a4a1c", gorilla: "#3a2a20", tiger: "#2e7d4f", elephant: "#2a4f7a", rhino: "#3a3a52" };
+const P = (x, y, w, h, c) => ({ x, y, w, h, c });
+const STAND_H = 25;  // drawn height in pixels, head top to shoes
+
+// ox, oy: screen position of the head's top-left corner.
+function chibi(a, fx, fy, pose, t, phase, face) {
+  const kind = COSTUME[a.species] || "lion", c = a.color, cl = mix(c, 0.28), cd = mix(c, -0.28), hair = pose === "power" ? "#ffe564" : HAIR[kind];
+  const sw = pose === "walk" ? Math.sin(phase) : 0;
+  const bob = pose === "walk" ? Math.round(Math.abs(Math.sin(phase)) * 1.2) : (pose === "stand" || pose === "coffee" ? Math.round(Math.sin(t * 2 + a.name.length) * 0.4 + 0.4) : 0);
+  const ox = Math.round(fx - 6), oy = Math.round(fy - STAND_H) - bob;
+  const Rs = (x, y, w, h, col) => R(ox + x * K, oy + y * K, Math.max(1, w * K), Math.max(1, h * K), col);
+  const parts = (list) => {
+    for (const p of list) R(Math.round(ox + p.x * K) - 1, Math.round(oy + p.y * K) - 1, Math.max(1, Math.round(p.w * K)) + 2, Math.max(1, Math.round(p.h * K)) + 2, INK);
+    for (const p of list) Rs(p.x, p.y, p.w, p.h, p.c);
+  };
+  const sit = pose === "sit" || pose === "wait" || pose === "rest" || pose === "sleep";
+  const back = [], body = [], front = [];
+  if (kind === "lion") back.push(P(-6, -3, 34, 12, "#6b3d1b"), P(-8, 6, 38, 18, "#6b3d1b"), P(-5, 22, 32, 8, "#55300f"));
+  if (kind === "elephant") back.push(P(-11, 2, 12, 18, "#8b9aa8"), P(21, 2, 12, 18, "#8b9aa8"));
+  if (kind === "tiger") back.push(P(1, -8, 8, 8, "#e8892a"), P(13, -8, 8, 8, "#e8892a"));
+  if (kind === "rhino") back.push(P(1, -6, 6, 7, "#7b8190"), P(15, -6, 6, 7, "#7b8190"));
+  if (!sit) {
+    const lL = Math.max(0, sw) * 5, lR = Math.max(0, -sw) * 5;
+    body.push(P(5, 36 - lL, 5, 6, "#2d3250"), P(12, 36 - lR, 5, 6, "#2d3250"), P(3, 41 - lL, 8, 3, "#3b2a24"), P(11, 41 - lR, 8, 3, "#3b2a24"));
+  }
+  body.push(P(4, 20, 14, 17, c));
+  const alt = Math.floor(t * 10) % 2, fs = face >= 0 ? 1 : -1;
+  if (pose === "power") body.push(P(-5, 16, 6, 16, c), P(21, 16, 6, 16, c), P(-5, 12, 6, 6, SKIN), P(21, 12, 6, 6, SKIN));
+  else if (pose === "wait") { const wv = Math.round(Math.sin(t * 7) * 3); body.push(P(-2, 24, 5, 10, c), P(19, 4, 5, 18, c), P(19 + wv, 0, 5, 5, SKIN)); }
+  else if (pose === "sit") body.push(P(-2, 26, 5, 9, c), P(19, 26, 5, 9, c));
+  else if (pose === "coffee") body.push(P(-2, 24, 5, 10, c), P(19, 16, 5, 9, c), P(19, 12, 5, 5, SKIN), P(24, 8, 9, 10, "#f4f4f4"), P(32, 11, 3, 5, "#f4f4f4"));
+  else if (pose === "play") { const sg = Math.round(Math.sin(t * 9) * 5); if (fs > 0) body.push(P(-2, 24, 5, 10, c), P(19, 20 + sg, 12, 5, c), P(31, 14 + sg, 9, 9, "#c0463c")); else body.push(P(19, 24, 5, 10, c), P(-10, 20 + sg, 12, 5, c), P(-18, 14 + sg, 9, 9, "#c0463c")); }
+  else if (pose === "rest" || pose === "sleep") body.push(P(-2, 26, 5, 9, c), P(19, 26, 5, 9, c));
+  else body.push(P(-2, 23 + sw * 3, 5, 10, c), P(19, 23 - sw * 3, 5, 10, c));
+  parts([...back, ...body]);
+  Rs(4, 20, 14, 2, cl); Rs(15, 22, 3, 14, cd); Rs(4, 33, 14, 3, cd); Rs(9, 20, 4, 3, SKIN);
+  if (pose === "sit") { Rs(-2, 34 - (alt ? 1 : 0), 5, 2, SKIN); Rs(19, 34 - (alt ? 0 : 1), 5, 2, SKIN); }
+  else if (pose === "stand" || pose === "walk") { Rs(-2, 32 + sw * 3, 5, 2, SKIN); Rs(19, 32 - sw * 3, 5, 2, SKIN); }
+  else if (pose === "rest" || pose === "sleep") { Rs(-2, 34, 5, 2, SKIN); Rs(19, 34, 5, 2, SKIN); }
+  const hf = [P(0, 0, 22, 20, SKIN)];
+  front.push(P(-1, -3, 24, 7, hair), P(-2, 2, 5, 10, hair), P(19, 2, 5, 10, hair));
+  if (kind === "gorilla") front.push(P(2, 4, 18, 3, "#1a1c22"), P(4, 11, 14, 9, "#8d7468"));
+  if (kind === "rhino") front.push(P(9, -13, 5, 11, "#efe8d2"));
+  if (kind === "elephant") front.push(P(8, 15, 6, 10, "#8b9aa8"), P(7, 23, 8, 3, "#74838f"));
+  if (pose === "power") for (let k = 0; k < 5; k++) front.push(P(k * 5 - 1, -10 - (k % 2) * 5, 5, 14 + (k % 2) * 5, k % 2 ? "#fff2a1" : "#ffd235"));
+  parts(hf); parts(front);
+  Rs(0, 18, 22, 2, SKIN_D); Rs(1, 1, 4, 2, SKIN_L);
+  if (kind === "gorilla") { Rs(4, 11, 14, 1, "#a68a7c"); }
+  if (kind === "rhino") { Rs(10, -12, 1, 8, "#fffbe8"); }
+  if (kind === "tiger") { Rs(4, -3, 2, 5, INK); Rs(10, -3, 2, 6, INK); Rs(16, -3, 2, 5, INK); Rs(2, 14, 18, 5, "#f6e3c4"); }
+  if (kind === "lion") { Rs(6, 14, 10, 5, "#f3dcae"); Rs(4, -3, 14, 2, "#e0a860"); }
+  if (kind === "elephant") { Rs(3, 3, 3, 3, "#d9a0a0"); Rs(17, 3, 3, 3, "#d9a0a0"); Rs(-8, 6, 6, 10, "#d9a0a0"); Rs(24, 6, 6, 10, "#d9a0a0"); Rs(4, 18, 2, 4, "#f2eada"); Rs(16, 18, 2, 4, "#f2eada"); }
+  const ex = face * 1.5, blink = pose === "sleep" || Math.floor(t * 2.1 + a.name.length * 3) % 13 === 0;
+  const eL = 5 + ex, eR = 13 + ex, ey = 8;
+  if (blink) { Rs(eL, ey + 4, 5, 1.5, INK); Rs(eR, ey + 4, 5, 1.5, INK); }
+  else for (const e of [eL, eR]) { Rs(e, ey, 5, 7, "#fff"); Rs(e + 1, ey + 1, 4, 6, IRIS[kind]); Rs(e + 2, ey + 2, 2, 4, INK); Rs(e + 1, ey + 1, 2, 2, "#fff"); }
+  Rs(eL - 1, ey - 2, 6, 1.5, mix(hair, -0.4)); Rs(eR - 1, ey - 2, 6, 1.5, mix(hair, -0.4));
+  Rs(2, 13, 3, 2, "#f2a1a1"); Rs(17, 13, 3, 2, "#f2a1a1");
+  if (pose === "wait") { Rs(9, 16, 4, 3, "#8a2d2d"); }
+  else if (pose === "sleep") Rs(9, 16, 4, 2, "#a1504a");
+  else { Rs(8, 16, 6, 1.5, "#a1504a"); }
+  if (pose === "coffee") for (let s = 0; s < 2; s++) { const ph = (t * 8 + s * 6) % 12; R(ox + (fs > 0 ? 29 : 29) * K + Math.sin(t * 3 + s) * 1, oy + 4 * K - ph / 3, 1, 2, `rgba(255,255,255,${0.7 - ph / 18})`); }
+  return { headX: ox + 11 * K, headY: oy };
+}
+
+function mini(a, x, y, t, k) {  // a subagent: a tiny helper that hops
+  const kind = COSTUME[a.species] || "lion", hop = Math.round(Math.abs(Math.sin(t * 5 + k * 1.7)) * 2);
+  x = Math.round(x); y = Math.round(y) - hop;
+  R(x - 1, y - 1, 8, 8, INK); R(x, y, 6, 5, SKIN); R(x, y - 1, 6, 2, HAIR[kind]);
+  R(x - 1, y + 4, 8, 6, INK); R(x, y + 5, 6, 4, a.color);
+  R(x + 1, y + 2, 1, 2, INK); R(x + 4, y + 2, 1, 2, INK);
+  if (kind === "rhino") R(x + 2, y - 4, 2, 3, "#efe8d2");
+  if (kind === "tiger") { R(x, y - 3, 2, 2, "#e8892a"); R(x + 4, y - 3, 2, 2, "#e8892a"); }
+}
+
+// ---- dynamic scenery ---------------------------------------------------------
+function chair(d) { R(d.x + 6, d.y + 12, 18, 22, "#2e3550"); R(d.x + 6, d.y + 12, 18, 2, "#47507a"); R(d.x + 14, d.y + 32, 3, 8, "#20242f"); R(d.x + 8, d.y + 39, 15, 2, "#20242f"); }
+function desk(d, a, t, k) {
+  const busy = a && (a.status === "work" || a.status === "wait");
+  R(d.x, d.y + 22, 74, 9, "#8d5b33"); R(d.x, d.y + 22, 74, 3, "#b98150"); R(d.x, d.y + 30, 74, 1, "#5e3b20");
+  R(d.x + 3, d.y + 31, 4, 17, "#5e3b20"); R(d.x + 67, d.y + 31, 4, 17, "#5e3b20"); R(d.x + 48, d.y + 31, 18, 9, "#7c4f2c"); R(d.x + 54, d.y + 34, 6, 2, "#d8c07a");
+  R(d.x + 40, d.y + 4, 30, 19, "#20242c"); R(d.x + 42, d.y + 6, 26, 14, busy ? "#12374e" : "#0e1116"); R(d.x + 52, d.y + 23, 6, 2, "#2a2f3a");
+  if (busy) {
+    const wait = a.status === "wait", col = wait ? "#ffb43a" : "#6fe3a0";
+    for (let r = 0; r < 4; r++) R(d.x + 44, d.y + 8 + r * 3, Math.min(20, 4 + ((Math.floor(t * 4) + r * 7 + k * 3) % 14)), 1, r % 3 === 0 ? mix(col, 0.3) : col);
+    if (Math.floor(t * 2) % 2) R(d.x + 44 + (Math.floor(t * 4) % 16), d.y + 17, 2, 2, "#fff");
+    scene.fillStyle = wait ? "rgba(255,180,60,.07)" : "rgba(80,200,240,.06)"; scene.fillRect(d.x + 4, d.y + 2, 60, 26);
+  }
+  R(d.x + 6, d.y + 25, 20, 4, "#cfd3da"); R(d.x + 6, d.y + 25, 20, 1, "#fff"); R(d.x + 30, d.y + 25, 4, 3, "#e8e8e8");
+  R(d.x + 62, d.y + 14, 6, 8, "#f4f4f4"); R(d.x + 62, d.y + 14, 6, 2, "#c0463c");
+  if (busy) for (let s = 0; s < 2; s++) { const ph = (t * 10 + s * 8) % 16; R(d.x + 64 + Math.sin(t * 3 + s) , d.y + 12 - ph / 3, 1, 2, `rgba(255,255,255,${0.5 - ph / 40})`); }
+  R(d.x + 70, d.y + 9, 2, 13, "#454b57"); R(d.x + 66, d.y + 7, 9, 3, busy ? "#ffe9a8" : "#7a7f8a");
+}
+function whiteboard(st) {
+  R(402, 6, 148, 34, "#d3d9e0"); R(404, 8, 144, 30, "#f6f8fa"); R(402, 38, 148, 2, "#8c97a3");
+  (st.usage || []).slice(0, 4).forEach((u, i) => {
+    const pct = Math.max(0, Math.min(100, Math.max(...u.windows.map((w) => (typeof w.pct === "number" ? w.pct : 0)))));
+    const y = 11 + i * 6, col = pct >= 90 ? "#d33a3a" : pct >= 70 ? "#e0a31f" : "#2fa34a";
+    R(452, y, 70, 4, "#c4cbd3"); R(452, y, Math.round(70 * pct / 100), 4, col); R(452, y, Math.round(70 * pct / 100), 1, mix(col, 0.3));
+  });
+}
+function rack(t, st) {
+  const cpu = st.system ? st.system.cpu : 0.2;
+  for (const rx of [560, 582]) {
+    R(rx, 4, 19, 36, "#1c2028"); R(rx + 2, 6, 15, 32, "#2b303b");
+    for (let r = 0; r < 4; r++) { R(rx + 3, 8 + r * 8, 13, 6, "#3b4251"); for (let k = 0; k < 3; k++) R(rx + 5 + k * 4, 10 + r * 8, 2, 2, Math.floor(t * (2 + r * 0.7) + k * 2.3 + rx) % (cpu > 0.7 ? 2 : 3) === 0 ? "#47e06c" : "#1d6b34"); }
+  }
+  R(606, 6, 28, 30, "#15181e"); const hgt = Math.round(26 * Math.min(1, cpu));
+  R(608, 34 - hgt, 24, hgt, cpu > 0.8 ? "#d33a3a" : cpu > 0.5 ? "#e0a31f" : "#47e06c");
+  for (let k = 0; k < 6; k++) R(608, 9 + k * 4, 24, 1, "#15181e");
+}
+function clock() {
+  const d = new Date(), cx = 392 + 0, cy = 0; void cx; void cy;
+  const x = 240, y = 20, hand = (frac, len, c) => { const ang = frac * Math.PI * 2; for (let s = 0; s <= len; s++) R(x + Math.sin(ang) * s, y - Math.cos(ang) * s, 1, 1, c); };
+  R(x - 11, y - 11, 22, 22, "#d6d0be"); R(x - 9, y - 9, 18, 18, "#fdfbf4");
+  for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2; R(x + Math.sin(a) * 7, y - Math.cos(a) * 7, 1, 1, "#444"); }
+  hand(((d.getHours() % 12) + d.getMinutes() / 60) / 12, 4, "#222"); hand((d.getMinutes() + d.getSeconds() / 60) / 60, 7, "#222"); hand(d.getSeconds() / 60, 8, "#c0463c");
+}
+function tv(t) {
+  R(284, 198, 76, 34, "#15171c"); R(286, 200, 72, 28, "#101420");
+  const cols = ["#3b78a8", "#c0463c", "#47e06c", "#e0a31f"], n = Math.floor(t / 3) % 4;
+  R(286, 200, 72, 28, mix(cols[n], -0.55)); for (let k = 0; k < 5; k++) R(290 + ((t * 20 + k * 17) % 60), 204 + k * 4, 8 + k * 2, 2, mix(cols[(n + k) % 4], 0.1));
+  R(318, 232, 12, 2, "#15171c");
+}
+function coffeeMachine(t) {
+  R(22, 186, 28, 20, "#4a4f5a"); R(24, 188, 24, 8, "#2a2f3a"); R(28, 198, 16, 8, "#15181e"); R(33, 200, 6, 6, "#f4f4f4"); R(24, 188, 4, 2, Math.floor(t * 2) % 2 ? "#47e06c" : "#1d6b34");
+  for (let s = 0; s < 3; s++) { const ph = (t * 9 + s * 5) % 14; R(36 + Math.sin(t * 2 + s) * 1.5, 198 - ph / 1.5, 1, 2, `rgba(255,255,255,${0.55 - ph / 28})`); }
+  R(60, 198, 22, 8, "#cfd3da"); R(62, 200, 12, 4, "#4a4f5a");
+}
+function pingpong(t) {
+  const players = [...chars.values()].filter((c) => c.mode === "play");
+  if (players.length >= 2) {
+    const [p, q] = players, ph = (t * 1.3) % 2, f = ph < 1 ? ph : 2 - ph;
+    const bx = p.x + (q.x - p.x) * f, by = 292 - Math.sin(f * Math.PI) * 14;
+    R(bx, by, 3, 3, "#fff6c8");
+  }
+}
+
+// ---- agents -----------------------------------------------------------------------
+const chars = new Map();
+let state = { agents: [], usage: [], stats: {}, monsters: [] };
+let bugs = [], banner = "", bannerUntil = 0, simT = 0;
+
+const spotById = (id) => SPOTS.find((s) => s.id === id);
+function occupied(spot) { for (const c of chars.values()) if (c.spot === spot.id || c.spot === spot.shares || (spot.id && spotById(c.spot) && spotById(c.spot).shares === spot.id)) return true; return false; }
+function pickSpot(c) {
+  for (let tries = 0; tries < 12; tries++) {
+    const kind = KINDS[Math.floor(rnd() * KINDS.length)], options = SPOTS.filter((s) => s.kind === kind && !occupied(s));
+    if (options.length) return options[Math.floor(rnd() * options.length)];
+  }
+  return null;
+}
+function pathTo(c, spot) {
+  const from = roomOf(c.x, c.y), pts = [], aisle = (x) => AISLES.reduce((b, v) => Math.abs(v - x) < Math.abs(b - x) ? v : b, AISLES[0]);
+  if (from === spot.room) {
+    const d = DOORS[from];
+    if (ROOMS[from].y0 === HALL.y1 && c.y < HALL.y1 + WALL_H + 2) pts.push({ x: d.x, y: c.y }, { x: d.x, y: d.inside });
+    pts.push({ x: spot.x, y: spot.y });
+    return pts;
+  }
+  if (from !== "hall") {
+    const d = DOORS[from];
+    if (from === "work") pts.push({ x: aisle(c.x), y: c.y }, { x: aisle(c.x), y: d.inside });
+    else pts.push({ x: c.x, y: d.inside });
+    pts.push({ x: d.x, y: d.inside }, { x: d.x, y: HALL.walk });
+  }
+  const door = DOORS[spot.room];
+  pts.push({ x: door.x, y: HALL.walk }, { x: door.x, y: door.inside });
+  if (spot.room === "work") { const ax = aisle(spot.x); pts.push({ x: ax, y: door.inside }, { x: ax, y: spot.y }); }
+  pts.push({ x: spot.x, y: spot.y });
+  return pts;
+}
+function go(c, spot) { c.spot = spot.id; c.path = pathTo(c, spot); c.mode = "walk"; c.powerUntil = 0; c.nextPower = 0; }
+
+function powerAura(c, t) {
+  const pulse = Math.sin(t * 18), x = c.x, y = c.y;
+  scene.save();
+  scene.fillStyle = "rgba(255,200,40,.18)";
+  scene.beginPath(); scene.ellipse(x, y - 18, 16 + pulse * 2, 25 + pulse * 2, 0, 0, Math.PI * 2); scene.fill();
+  for (let k = 0; k < 12; k++) {
+    const rise = (t * 32 + k * 7) % 43, side = Math.sin(k * 2.4) * (12 + rise * 0.12);
+    R(x + side, y - rise, 2, 3 + k % 4, k % 3 ? "#ffd447" : "#fff4b0");
+  }
+  scene.strokeStyle = "#d5faff"; scene.lineWidth = 1;
+  for (const side of [-1, 1]) {
+    const shift = Math.floor(t * 12) % 3;
+    scene.beginPath(); scene.moveTo(x + side * 12, y - 35);
+    scene.lineTo(x + side * (17 + shift), y - 25);
+    scene.lineTo(x + side * 11, y - 22);
+    scene.lineTo(x + side * 16, y - 10); scene.stroke();
+  }
+  scene.restore();
+}
+
+function apply(next) {
+  if (!next) return;
+  state = next;
+  const live = new Set(next.agents.map((a) => a.id));
+  for (const id of [...chars.keys()]) if (!live.has(id)) chars.delete(id);
+  for (const a of next.agents) {
+    let c = chars.get(a.id);
+    if (!c) { c = { a, x: -14, y: HALL.walk, path: [], spot: null, face: 1, mode: "stand", phase: 0, v: 0, until: simT + 2, born: simT }; chars.set(a.id, c); }
+    c.a = a;
+    const busy = a.status === "work" || a.status === "wait", cur = c.spot && spotById(c.spot);
+    if (busy && !(cur && cur.kind === "desk")) {
+      const free = SPOTS.filter((s) => s.kind === "desk" && !occupied(s));
+      if (free.length) go(c, free[0]);
+    } else if (!busy && cur && cur.kind === "desk") { c.spot = null; c.until = simT; }
+  }
+  for (const m of next.monsters || []) { bugs.push({ x: 660, until: simT + 40 }); banner = `BUG ALERT: ${m.name} is hogging the machine!`; bannerUntil = simT + 8; }
+}
+
+function update(dt) {
+  simT += dt;
+  for (const c of chars.values()) {
+    const busy = c.a.status === "work" || c.a.status === "wait";
+    if (c.path.length) {
+      const tgt = c.path[0], dx = tgt.x - c.x, dy = tgt.y - c.y, dist = Math.hypot(dx, dy), last = c.path.length === 1;
+      const want = Math.min(46, last ? 8 + dist * 3 : 46);
+      c.v += (want - c.v) * Math.min(1, dt * 6);
+      const step = Math.min(dist, c.v * dt);
+      if (dist > 0.01) { c.x += dx / dist * step; c.y += dy / dist * step; }
+      c.phase += step * 0.42; if (Math.abs(dx) > 1.5) c.face = dx > 0 ? 1 : -1;
+      if (dist < 0.6) { c.path.shift(); if (!c.path.length) c.v = 0; }
+      c.mode = "walk";
+    } else {
+      const spot = c.spot && spotById(c.spot);
+      if (spot) {
+        c.mode = spot.kind === "desk" ? (c.a.status === "wait" ? "wait" : "sit") : spot.pose; c.face = spot.face;
+        if (spot.kind === "desk" && c.a.status === "work") {
+          if (!c.nextPower || simT >= c.nextPower) {
+            c.powerUntil = simT + 2.4; c.nextPower = simT + 18 + rnd() * 18;
+          }
+          if (simT < c.powerUntil) c.mode = "power";
+        }
+        if (!busy && simT > c.until) { c.spot = null; }
+      } else {
+        c.mode = "stand";
+        if (!busy && simT > c.until) { const s = pickSpot(c); if (s) { go(c, s); c.until = simT + 14 + rnd() * 16; } else c.until = simT + 3; }
+      }
+    }
+  }
+  bugs = bugs.filter((b) => b.until > simT && b.x > -30);
+  for (const b of bugs) b.x -= 26 * dt;
+}
+
+function bug(b, t) {
+  const f = Math.floor(t * 9) % 2, x = Math.round(b.x), y = HALL.walk - 14;
+  R(x - 1, y + 1, 20, 12, INK); R(x, y + 2, 18, 10, "#c63a3a"); R(x + 3, y, 12, 5, "#e25a5a");
+  R(x + 4, y + 3, 3, 3, "#fff"); R(x + 11, y + 3, 3, 3, "#fff"); R(x + 5, y + 4, 1, 2, INK); R(x + 12, y + 4, 1, 2, INK);
+  for (let k = 0; k < 3; k++) { R(x + 2 + k * 6, y + 12, 2, 3 - f, "#5a1a1a"); R(x + 5 + k * 6, y + 12, 2, 2 + f, "#5a1a1a"); }
+  R(x + 5, y - 4, 1, 5, "#5a1a1a"); R(x + 12, y - 4, 1, 5, "#5a1a1a");
+}
+
+// ---- frame -------------------------------------------------------------------
+const labels = [];
+let last = 0;
+function frame(ms) {
+  const t = ms / 1000; labels.length = 0;
+  update(Math.min(0.05, last ? (ms - last) / 1000 : 0)); last = ms;
+  scene.drawImage(bgCanvas, 0, 0);
+  whiteboard(state); rack(t, state); clock(); tv(t); coffeeMachine(t);
+  const items = [];
+  const byDesk = new Map([...chars.values()].filter((c) => c.spot && c.spot.startsWith("desk") && !c.path.length).map((c) => [+c.spot.slice(4), c]));
+  DESKS.forEach((d, i) => { items.push({ y: d.y + 10, draw: () => chair(d) }); items.push({ y: d.y + 27, draw: () => desk(d, byDesk.get(i) && byDesk.get(i).a, t, i) }); });
+  items.push({ y: TABLE.y + 12, draw: () => { R(TABLE.x, TABLE.y, TABLE.w, 10, "#8d5b33"); R(TABLE.x, TABLE.y, TABLE.w, 3, "#b98150"); R(TABLE.x + 12, TABLE.y + 10, 5, 18, "#5e3b20"); R(TABLE.x + TABLE.w - 17, TABLE.y + 10, 5, 18, "#5e3b20"); R(TABLE.x + 30, TABLE.y - 4, 12, 4, "#e8e4d4"); R(TABLE.x + 60, TABLE.y - 3, 8, 3, "#c0463c"); } });
+  items.push({ y: SOFA.y + 30, draw: () => { R(SOFA.x, SOFA.y + 16, SOFA.w, 14, "#4c3b66"); R(SOFA.x, SOFA.y + 16, SOFA.w, 2, "#5b4a80"); R(SOFA.x, SOFA.y + 28, SOFA.w, 5, "#3d2f55"); } });
+  items.push({ y: 300, draw: () => pingpong(t) });
+  for (const c of chars.values()) {
+    const spot = c.spot && spotById(c.spot), seated = !c.path.length && spot && (spot.pose === "sit" || spot.pose === "rest" || spot.pose === "sleep" || spot.kind === "desk");
+    let key = c.y;
+    if (seated && spot.kind === "desk") key = DESKS[spot.desk].y + 26; else if (seated && spot.kind === "meet") key = spot.y; else if (seated) key = SOFA.y + 29;
+    items.push({
+      y: key,
+      draw: () => {
+        if (!seated) { scene.fillStyle = "rgba(0,0,0,.2)"; scene.beginPath(); scene.ellipse(c.x, c.y + 0.5, 7, 2.5, 0, 0, 7); scene.fill(); }
+        const powered = c.mode === "power";
+        if (powered) powerAura(c, t);
+        const info = chibi(c.a, c.x + (powered ? Math.sin(t * 55) * 0.7 : 0), c.y - (powered ? 2 + Math.sin(t * 7) : 0), c.mode, t - c.born, c.phase, c.face);
+        if (powered) labels.push({ x: c.x, y: info.headY - 15, text: "POWER UP!", color: "#ffe564", small: true });
+        const subs = c.a.subagents || [];
+        if (seated && spot.kind === "desk") subs.slice(0, 3).forEach((s, k) => mini(c.a, DESKS[spot.desk].x + 78 + k * 7, DESKS[spot.desk].y + 28 + (k % 2) * 6, t, k));
+        else if (!seated) subs.slice(0, 3).forEach((s, k) => mini(c.a, c.x - 14 - k * 8, c.y - 8, t, k));
+        if (c.mode === "wait") { const bx = c.x + 12, by = info.headY - 10 + Math.round(Math.sin(t * 5)); R(bx - 1, by - 1, 12, 12, INK); R(bx, by, 10, 10, "#fff6c8"); R(bx + 4, by + 2, 2, 5, "#c53b3b"); R(bx + 4, by + 8, 2, 2, "#c53b3b"); }
+        if (c.mode === "sleep") labels.push({ x: c.x + 12, y: info.headY - 2 - ((t * 5) % 8), text: Math.floor(t * 1.2) % 2 ? "Z" : "z", color: "#e6f0ff", small: true });
+        labels.push({ x: c.x, y: info.headY - 4, text: c.a.name, color: "#ffffff", shade: c.a.color });
+      },
+    });
+  }
+  items.sort((p, q) => p.y - q.y).forEach((i) => i.draw());
+  for (const b of bugs) bug(b, t);
+  const v = scene.createRadialGradient(W / 2, H / 2, 200, W / 2, H / 2, 440); v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,.25)"); scene.fillStyle = v; scene.fillRect(0, 0, W, H);
+
+  out.clearRect(0, 0, view.width, view.height);
+  out.drawImage(sceneCanvas, 0, 0, view.width, view.height);
+  const fs = Math.max(8, scale * 4.2);
+  out.textBaseline = "middle"; out.textAlign = "center"; out.font = `bold ${fs}px monospace`;
+  for (const l of labels) {
+    const px = l.x * scale, py = l.y * scale;
+    if (l.small) { out.fillStyle = l.color; out.fillText(l.text, px, py); continue; }
+    const w = out.measureText(l.text).width;
+    out.fillStyle = "rgba(10,12,18,.82)"; out.fillRect(px - w / 2 - 3, py - fs * 0.7, w + 6, fs * 1.4); out.fillStyle = l.shade; out.fillRect(px - w / 2 - 3, py + fs * 0.7 - 2, w + 6, 2);
+    out.fillStyle = l.color; out.fillText(l.text, px, py);
+  }
+  // room signs
+  out.font = `bold ${Math.max(8, scale * 3.6)}px monospace`;
+  for (const r of Object.values(ROOMS)) { const w = out.measureText(r.name).width; out.fillStyle = "rgba(10,12,18,.55)"; out.fillRect((r.x1 - 4) * scale - w - 8, (r.y0 + 2) * scale, w + 8, scale * 7); out.fillStyle = "#dfe7f0"; out.textAlign = "right"; out.fillText(r.name, (r.x1 - 6) * scale, (r.y0 + 5.5) * scale); }
+  // whiteboard captions and CPU
+  out.textAlign = "left"; out.font = `bold ${Math.max(7, scale * 3.2)}px monospace`;
+  (state.usage || []).slice(0, 4).forEach((u, i) => {
+    const pct = Math.max(...u.windows.map((w) => (typeof w.pct === "number" ? w.pct : 0))), y = (13 + i * 6) * scale;
+    out.fillStyle = "#26303c"; out.fillText(`${u.label}`.slice(0, 9).toUpperCase(), 408 * scale, y);
+    out.textAlign = "right"; out.fillText(`${Math.round(pct)}%`, 546 * scale, y); out.textAlign = "left";
+  });
+  if (!(state.usage || []).length) { out.fillStyle = "#6b7684"; out.fillText("LIMITS: no data", 420 * scale, 22 * scale); }
+  const cpu = state.system ? Math.round(state.system.cpu * 100) : null;
+  out.fillStyle = "#9fe9b4"; out.fillText(cpu === null ? "CPU --" : `CPU ${cpu}%`, 608 * scale, 39 * scale);
+  const s = state.stats || {};
+  out.fillStyle = "rgba(10,12,18,.7)"; out.fillRect(0, (H - 9) * scale, view.width, 9 * scale);
+  out.fillStyle = "#e8eef5"; out.font = `bold ${Math.max(8, scale * 3.8)}px monospace`;
+  out.fillText(`AGENT PARK  |  ${s.working || 0}/${s.agents || 0} working  |  ${s.subagents || 0} helpers`, 6 * scale, (H - 4.5) * scale);
+  if (bannerUntil > simT) { out.fillStyle = "rgba(180,30,30,.92)"; out.fillRect(0, (HALL.y0 + 2) * scale, view.width, 12 * scale); out.fillStyle = "#fff"; out.textAlign = "center"; out.fillText(banner, view.width / 2, (HALL.y0 + 8) * scale); }
+  requestAnimationFrame(frame);
+}
+
+// ---- hover details -----------------------------------------------------------
+view.addEventListener("mousemove", (e) => {
+  const r = view.getBoundingClientRect(), x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale;
+  let hit = null;
+  for (const c of chars.values()) if (x >= c.x - 10 && x <= c.x + 12 && y >= c.y - 30 && y <= c.y + 2) hit = c;
+  if (!hit) { tip.style.display = "none"; return; }
+  const a = hit.a, ctx = a.context || {}, where = roomOf(hit.x, hit.y);
+  tip.textContent = `${a.name} (${a.model || "model ?"})\n${a.status}  |  ${ctx.project || "project unknown"}  |  ${where}\n${ctx.activity || ""}` + ((a.subagents || []).length ? `\n${a.subagents.length} helper(s)` : "");
+  tip.style.display = "block"; tip.style.left = e.clientX + 14 + "px"; tip.style.top = e.clientY + 14 + "px";
+});
+view.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+
+// ---- data --------------------------------------------------------------------
+const params = new URLSearchParams(location.search), demo = params.has("demo");
+function sampleState(t) {
+  const kinds = [["Claude", "kucing", "#ff8700"], ["Codex", "anjing", "#00afff"], ["Kimi", "kelinci", "#d0d0d0"], ["MiniMax", "bebek", "#ff875f"], ["Kiro", "tikus", "#875fff"], ["Aider", "tikus", "#87d787"], ["Goose", "bebek", "#ffd75f"], ["Pi", "bebek", "#5fd7ff"]];
+  const cycle = ["work", "work", "idle", "wait", "work", "idle", "idle", "idle"];
+  return {
+    time: t, agents: kinds.map(([name, species, color], i) => ({
+      id: "d" + i, kind: name.toLowerCase(), name, species, color, model: "demo",
+      status: cycle[(Math.floor(t / 20) + i * 3) % cycle.length],
+      context: { project: "demo-project-" + (i + 1), activity: "Running a command" },
+      subagents: i === 0 ? [{ id: "s1", type: "explore" }, { id: "s2", type: "general" }] : [],
+    })),
+    usage: [{ label: "claude", windows: [{ pct: 29 }, { pct: 10 }] }, { label: "codex", windows: [{ pct: 75 }] }, { label: "minimax", windows: [{ pct: 94 }] }],
+    system: { cpu: 0.35 + 0.3 * Math.sin(t / 5) ** 2 }, stats: { working: 3, agents: 8, subagents: 2 }, monsters: [],
+  };
+}
+let lastSeq = -1, fired = false;
+async function poll() {
+  try {
+    if (demo) {
+      const t = Date.now() / 1000, s = sampleState(t), cue = Math.floor(t) % 90 === 0;
+      if (cue && !fired) { s.monsters = [{ name: "firefox" }]; fired = true; } else if (!cue) fired = false;
+      apply(s);
+    } else {
+      const r = await fetch("/state", { cache: "no-store" }), seq = r.headers.get("X-Seq");
+      if (seq !== lastSeq) { lastSeq = seq; apply(await r.json()); }
+    }
+  } catch (e) { /* server restarting: keep the last scene */ }
+  setTimeout(poll, demo ? 1000 : 1500);
+}
+drawBackground();
+// ?warp=40 runs the first 40 simulated seconds at once: handy for previews and screenshots.
+const warp = Number(params.get("warp")) || 0;
+if (warp && demo) { apply(sampleState(Date.now() / 1000)); for (let s = 0; s < warp; s += 0.05) update(0.05); }
+poll(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

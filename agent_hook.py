@@ -58,6 +58,9 @@ EVENT_STATES = {
 # Claude's Notification event says why it is pinging you.
 NOTIFICATION_STATES = {"permission_prompt": "wait", "elicitation_dialog": "wait",
                        "idle_prompt": "idle"}
+# Tools an agent uses to ask you something with choices (Claude, OpenCode, Kimi).
+QUESTION_TOOLS = ("askuserquestion", "ask_user_question", "question", "askuser")
+QUESTION_LIMIT = 280  # characters of a question kept for the buddy's bubble
 # Where an agent keeps a session's transcript when its hook does not say.
 TRANSCRIPTS = {
     "kiro-cli": "~/.kiro/sessions/cli/{session}.jsonl",
@@ -111,6 +114,8 @@ def state_for(event):
     name = name[:1].upper() + name[1:]  # Kiro writes camelCase: userPromptSubmit
     if name == "Notification":
         return NOTIFICATION_STATES.get(event.get("notification_type", ""))
+    if name == "PreToolUse" and tool_name(event) in QUESTION_TOOLS:
+        return "wait"  # the agent waits for your answer, though no permission is asked
     return EVENT_STATES.get(name)
 
 
@@ -180,20 +185,118 @@ def path_label(value):
     return short_label(value.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1])
 
 
-def tool_activity(event):
-    """Describe a tool without copying commands, prompts or file contents."""
+def tool_name(event):
     tool = event.get('tool_name') or event.get('tool') or ''
-    if not isinstance(tool, str):
-        return ""
-    tool = tool.rsplit('__', 1)[-1].rsplit('.', 1)[-1].lower()
+    return tool.rsplit('__', 1)[-1].rsplit('.', 1)[-1].lower() if isinstance(tool, str) else ''
+
+
+def tool_args(event):
     args = event.get('tool_input') or {}
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except ValueError:
             args = {}
-    if not isinstance(args, dict):
-        args = {}
+    return args if isinstance(args, dict) else {}
+
+
+def question_text(value, limit=QUESTION_LIMIT):
+    """One readable line of prose: no terminal controls or markdown marks, any language."""
+    if not isinstance(value, str):
+        return ""
+    value = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", value)
+    value = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", value)  # [text](link) -> text
+    value = re.sub(r"[*_`]{1,3}|^\s*(?:#+|[-*+>]|\d+[.)])\s+", "", value, flags=re.M)
+    value = " ".join("".join(c for c in value if c.isprintable() or c.isspace()).split())
+    return value if len(value) <= limit else value[:limit - 1].rstrip() + "\u2026"
+
+
+def asked_question(event):
+    """'Which database? (Postgres / SQLite)' from a question tool's input."""
+    args = tool_args(event)
+    questions = args.get('questions')
+    first = questions[0] if isinstance(questions, list) and questions else args
+    if not isinstance(first, dict):
+        return ""
+    text = first.get('question') or first.get('prompt') or first.get('message') or ''
+    options = first.get('options') or []
+    labels = [o.get('label') if isinstance(o, dict) else o for o in options if o]
+    labels = [label for label in labels if isinstance(label, str) and label.strip()]
+    if labels:
+        text = f"{text} ({' / '.join(labels[:4])}{' / ...' if len(labels) > 4 else ''})"
+    more = len(questions) - 1 if isinstance(questions, list) else 0
+    if more > 0:
+        text += f" +{more} more"
+    return question_text(text)
+
+
+def closing_question(reply):
+    """The question a reply ends on, if it ends on one: the agent now waits for you."""
+    if not isinstance(reply, str):
+        return ""
+    reply = re.sub(r"```.*?```", "", reply, flags=re.S)
+    lines = [question_text(line, 10_000) for line in reply.splitlines()]
+    lines = [line for line in lines if line]
+    for line in reversed(lines[-3:]):  # a question near the very end, not one mid-explanation
+        line = line.rstrip(" )*_")
+        if line.endswith(("?", "\uff1f")):
+            sentences = re.split(r"(?<=[.!?\uff1f])\s+", line)
+            asked = [i for i, part in enumerate(sentences) if part.endswith(("?", "\uff1f"))]
+            start = asked[0] if len(" ".join(sentences[asked[0]:])) <= QUESTION_LIMIT else asked[-1]
+            return question_text(" ".join(sentences[start:]))
+    return ""
+
+
+def last_reply(event):
+    """The agent's final message of the turn: from the event, else the transcript's end."""
+    reply = event.get('last_assistant_message')
+    if isinstance(reply, str) and reply.strip():
+        return reply
+    path = event.get('transcript_path')
+    if not isinstance(path, str) or not path:
+        return ""
+    try:
+        with open(path, "rb") as file:
+            file.seek(max(0, os.fstat(file.fileno()).st_size - TRANSCRIPT_TAIL))
+            lines = file.read().splitlines()
+    except OSError:
+        return ""
+    for raw in reversed(lines):
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get('type') not in ('assistant', 'user'):
+            continue
+        content = (entry.get('message') or {}).get('content')
+        if entry['type'] == 'user':
+            if isinstance(content, str):
+                return ""  # you spoke after the agent's last words
+            continue
+        if isinstance(content, str):
+            return content
+        texts = [part.get('text', '') for part in content or () if isinstance(part, dict) and part.get('type') == 'text']
+        if any(text.strip() for text in texts):
+            return "\n".join(texts)
+    return ""
+
+
+def question_for(event, state, old):
+    """What the agent is asking you right now, or '' when it asks nothing."""
+    hook = str(event.get('hook_event_name', '')).lower()
+    if hook in ('pretooluse', 'permissionrequest') and tool_name(event) in QUESTION_TOOLS:
+        return asked_question(event)
+    if hook in ('stop', 'agentstop'):
+        return closing_question(last_reply(event))
+    if hook == 'notification' or (state == 'wait' and hook != 'userpromptsubmit'):
+        return old.get('question', '')  # a reminder ping: the question still stands
+    return ""
+
+
+def tool_activity(event):
+    """Describe a tool without copying commands, prompts or file contents."""
+    tool = tool_name(event)
+    args = tool_args(event)
     filename = path_label(args.get('file_path') or args.get('filePath') or args.get('path') or args.get('file'))
     if tool in ('read', 'read_file', 'view_image'):
         return 'Reading' + (f' {filename}' if filename else ' a file')
@@ -231,7 +334,9 @@ def tool_activity(event):
 
 
 def activity_context(event, state, old, now):
-    """Metadata only: project basename and a coarse description of the last action."""
+    """Project basename, a coarse description of the last action and, when the
+    agent asks you something, that question (the one piece of its words kept,
+    so the desktop buddy can show it)."""
     old = old if isinstance(old, dict) else {}
     project = path_label(event.get('cwd') or event.get('directory') or event.get('worktree')) or old.get('project', '')
     hook = str(event.get('hook_event_name', ''))
@@ -239,8 +344,9 @@ def activity_context(event, state, old, now):
     last_action = action or old.get('last_action', '')
     if hook.lower() in ('posttooluse', 'posttoolusefailure') and not event.get('tool_input'):
         last_action = old.get('last_action') or action
+    question = question_for(event, state, old)
     if state == 'wait':
-        activity = 'Needs approval'
+        activity = 'Asking you' if question else 'Needs approval'
     elif state == 'idle':
         activity = 'Idle'
     elif hook.lower() == 'userpromptsubmit':
@@ -254,7 +360,7 @@ def activity_context(event, state, old, now):
     else:
         activity = old.get('activity', '') or ('Working' if state == 'work' else '')
     return {key: value for key, value in {
-        'project': project, 'activity': activity, 'last_action': last_action,
+        'project': project, 'activity': activity, 'last_action': last_action, 'question': question,
         'updated_at': now if state else old.get('updated_at'),
     }.items() if value not in ('', None)}
 

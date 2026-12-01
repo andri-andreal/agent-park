@@ -467,6 +467,101 @@ On exit, the terminal display and cursor are restored to how they were. This is
 a manually run animation; it is not yet connected to the system screensaver
 settings.
 
+## Agent Park Office (pixel art)
+
+`office2d/` is a second view of the same live data: a pixel-art office with five
+rooms and a hallway, where each agent is a small chibi character dressed as its
+animal. Working agents sit at a desk in the **work room** and type; an agent that
+needs you raises a hand with a "!" bubble. Idle agents walk through the hallway
+to the **pantry** (coffee machine, snacks), the **lounge** (sofa, TV, naps), the
+**games room** (ping-pong, arcade) or the meeting table in the **control room**,
+which also has the usage-limits whiteboard and the server rack showing CPU.
+Subagents appear as tiny helpers, and a heavy process shows up as a bug crawling
+down the hallway. Hover a character for its project, activity, room and model.
+
+```sh
+python3 office2d/serve.py --open   # http://127.0.0.1:8787/, localhost only
+```
+
+Open `http://127.0.0.1:8787/?demo` for sample agents without any running. It
+uses the standard library only and the same monitors as the terminal view.
+
+## Agent Buddy (floating assistant)
+
+![Agent Buddy, chibi look: typing on a laptop; waving with a "needs you" bubble; cheering when Claude finished; under a rain cloud when OpenCode failed; asleep](docs/buddy.png)
+
+A small animated assistant that floats above your other windows and speaks up
+when something happens, so you can keep the terminals out of sight:
+
+```sh
+python3 agent_park.py buddy        # or: python3 buddy.py
+python3 buddy.py --demo            # scripted agents, to try it out
+python3 buddy.py --style cartoon   # chibi (default), cartoon or pixel; remembered
+python3 buddy.py --skin ~/my-avatar  # your own images, see below
+```
+
+It needs PySide6 (`sudo pacman -S pyside6`, `sudo apt install python3-pyside6.qtwidgets`
+or `pip install PySide6`) and reads the same state as the park, so the hooks
+from `setup` give it exact events.
+
+- **Bubbles:** *asks* — the agent's actual question, when it calls a question
+  tool (Claude's `AskUserQuestion`, with its choices) or ends its reply on a
+  question ("Mau saya commit sekalian?"); it stays until you reply. Only that
+  question is kept from the agent's words, in the local state file.
+  *needs you* (permission prompt; stays until you answer it),
+  *finished*, *stopped with an error* (`StopFailure`), a usage window crossing
+  80% or 95%, and agents arriving or leaving. The most urgent message is shown
+  first; more waiting are counted in the corner.
+- **Avatar:** a chibi person drawn in vectors, so it stays sharp and moves
+  all the time: it breathes, blinks and looks around; types on a laptop while
+  any agent works; waves with a red **!** while one waits; cheers and jumps
+  when one finishes; slumps under a rain cloud when one fails; and dozes
+  whenever no agent works and you are away from the keyboard and mouse
+  (`user_activity.py`: Wayland's `ext_idle_notifier_v1`, or XScreenSaver on
+  X11; only *that* input happened is known, never which keys). It wakes as
+  soon as you type. Turn this off with *Doze unless I am at the keyboard*
+  in the right-click menu to get the old ten-idle-minutes nap. The sleeves take the colour of the agent it
+  is talking about. *Avatar* in the right-click menu switches to a round
+  cartoon cat or the park's pixel animals. One dot per agent sits under it:
+  green working, amber waiting, grey idle. Hover a dot for project and activity.
+- **Your own character:** choose *Avatar → My images…* (or `--skin DIR`) and
+  pick a folder with one image per expression: `idle`, `work`, `alert`,
+  `sleep`, `happy`, `sad`, each `.gif`, `.webp`, `.png`, `.svg` or `.jpg`.
+  Only `idle` is required; missing ones fall back to it, so a single picture
+  is enough. Still pictures are animated for you: they breathe and sway, bob
+  while typing, wiggle and hop while asking, squash and bounce when cheering,
+  slump and fade when sad, and lean over asleep. Animated GIF/WebP play as
+  they are. Use a PNG with a transparent background, roughly 2:3 portrait.
+  A skin can also have a picture per kind of work, picked from what the
+  agent's hook says it is doing: `code` (editing files), `test` (tests or a
+  build), `review` (git diff/status/log), `ship` (other git commands), `ai`
+  (delegating to a subagent or another tool), `think` (thinking), `ask`
+  (reading, searching or a fresh prompt) and `night` (commands after 22:00).
+  Around the news: `celebrate` (the last busy agent finished), `notify`
+  (quota), `hello` (an agent arrived or left). While idle it takes turns with
+  `coffee` and `relax`, and shows `eat` at 12:00 and 19:00. A busy activity
+  stays up for a few seconds so quick switches do not flicker; urgent news
+  shows at once.
+  Small signs show the mood a single picture cannot: typing dots while
+  working, a red **!** when asked, sparkles, a rain cloud, and z's. For a
+  figure standing on a base, add `skin.json` with `{"tilt": false}` so it
+  bounces and squashes instead of leaning.
+- **Clicks:** click a bubble or a dot to open that agent's Konsole tab, click
+  the avatar for a summary, × to dismiss. Drag to move; the position is
+  remembered. Hover the avatar for usage limits.
+- **Right-click:** the agent list, Do not disturb, sound (freedesktop sounds
+  through `paplay`), desktop notifications via `notify-send`, *Start at
+  login* (writes `~/.config/autostart/agent-buddy.desktop`) and Quit.
+
+Only one buddy runs at a time. Transparent parts of the window let clicks
+through to whatever is behind them.
+
+**Wayland.** Wayland lets no client keep itself on top or pick its position,
+so on a Wayland session the buddy runs through XWayland, where both work
+(KWin marks it *keep above*, off the taskbar). `--wayland` runs it natively:
+dragging still works, but staying on top then needs a compositor rule, such as
+a KWin window rule matching `agent-buddy` with *Keep above* forced.
+
 ## Agent Park 3D
 
 ![Agent Park 3D: Pi and OpenCode working in the office, Claude asking for permission together with an Explore subagent child, Codex and Kiro playing in the park](docs/park3d.png)
